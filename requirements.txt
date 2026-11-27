@@ -1,0 +1,4 @@
+streamlit>=1.55
+anthropic>=2.14
+pillow>=10.0
+pillow-heif
