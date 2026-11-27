@@ -13,6 +13,7 @@ import datetime
 import glob
 import hashlib
 import io
+import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -126,7 +127,7 @@ Go through every column row by row. For each printed question number decide whet
 - "cancelled": a mark that was scribbled over or blacked out
 Ignore printed text, stray dots, specks, shadows and names written in the margin. A mark on the line between two rows belongs to the row its centre is in; if you cannot tell, pick the more likely row and set "sure" to false. Also set "sure" to false for any faint, tiny or ambiguous mark.
 
-Call report_marks once. "questions" lists every printed question number in order. "marks" lists only the rows that have a handwritten mark. "title" is the section heading printed on the sheet (empty if none)."""
+You must answer by calling the report_marks tool exactly once (do not answer in plain text). "questions" lists every printed question number in order. "marks" lists only the rows that have a handwritten mark. "title" is the section heading printed on the sheet (empty if none)."""
 
 TOOL = {
     "name": "report_marks",
@@ -166,14 +167,21 @@ def read_sheet(data, rot, api_key, model):
     client = anthropic.Anthropic(api_key=api_key, max_retries=3, timeout=180)
     msg = client.messages.create(
         model=model,
-        max_tokens=4096,
+        max_tokens=8000,
         tools=[TOOL],
-        tool_choice={"type": "tool", "name": "report_marks"},
+        tool_choice={"type": "auto"},
         messages=[{"role": "user", "content": content}],
     )
     raw = next((b.input for b in msg.content if getattr(b, "type", "") == "tool_use"), None)
+    if not isinstance(raw, dict):  # 도구를 부르지 않고 글로 답한 경우: 글 속의 JSON을 읽는다
+        text = "".join(getattr(b, "text", "") or "" for b in msg.content)
+        a, z = text.find("{"), text.rfind("}")
+        try:
+            raw = json.loads(text[a:z + 1]) if a >= 0 and z > a else None
+        except Exception:
+            raw = None
     if not isinstance(raw, dict):
-        raise ValueError("읽은 결과를 해석하지 못했습니다.")
+        raise ValueError("읽은 결과를 해석하지 못했습니다. 다시 읽어주세요.")
     return normalize(raw)
 
 
