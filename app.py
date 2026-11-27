@@ -7,6 +7,7 @@ Secrets (Streamlit Cloud > Settings > Secrets):
     ANTHROPIC_API_KEY = "sk-ant-..."     # 필수 (사진 읽기)
     APP_PASSWORD = "원하는비밀번호"        # 선택 (TA만 쓰게 잠그기)
     MODEL = "claude-opus-5-5"            # 선택 (기본값: claude-opus-5-5)
+    WORKERS = 8                          # 선택 (동시에 읽는 사진 수, 기본 8)
 """
 import base64
 import datetime
@@ -16,6 +17,7 @@ import io
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import streamlit as st
@@ -164,7 +166,7 @@ def read_sheet(data, rot, api_key, model):
         {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}} for b in images
     ]
     content.append({"type": "text", "text": PROMPT})
-    client = anthropic.Anthropic(api_key=api_key, max_retries=3, timeout=180)
+    client = anthropic.Anthropic(api_key=api_key, max_retries=5, timeout=180)
     msg = client.messages.create(
         model=model,
         max_tokens=8000,
@@ -347,6 +349,10 @@ if password and not st.session_state.get("authed"):
 
 API_KEY = secret("ANTHROPIC_API_KEY")
 MODEL = secret("MODEL", DEFAULT_MODEL)
+try:
+    WORKERS = max(1, min(16, int(secret("WORKERS", 8))))  # 동시에 읽는 사진 수
+except Exception:
+    WORKERS = 8
 readings = st.session_state.setdefault("readings", {})  # key -> {'ok': dict} | {'err': str}
 
 st.subheader("1. 반 이름")
@@ -399,7 +405,8 @@ if st.button(label, type="primary", width="stretch", disabled=not todo):
         st.error("ANTHROPIC_API_KEY 가 설정되지 않았습니다. Streamlit Secrets에 추가해주세요.")
     else:
         bar = st.progress(0.0, text=f"0 / {len(todo)}장 읽는 중…")
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        t0 = time.time()
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             futs = {pool.submit(read_sheet, d, rot, API_KEY, MODEL): k for k, _, d in todo}
             for i, fut in enumerate(as_completed(futs), 1):
                 k = futs[fut]
@@ -408,7 +415,10 @@ if st.button(label, type="primary", width="stretch", disabled=not todo):
                 except Exception as e:  # 한 장이 실패해도 나머지는 계속
                     readings[k] = {"err": f"{type(e).__name__}: {str(e)[:160]}"}
                 bar.progress(i / len(todo), text=f"{i} / {len(todo)}장 읽는 중…")
+        st.session_state["last_run"] = f"{len(todo)}장을 {time.time() - t0:.0f}초에 읽었습니다."
         st.rerun()
+if st.session_state.get("last_run"):
+    st.caption(st.session_state["last_run"])
 
 # ---- 집계 ------------------------------------------------------------------
 sheet_sets, all_q, n_unsure, titles, review = [], set(), 0, [], []
