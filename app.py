@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+import zoneinfo
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import streamlit as st
@@ -35,6 +36,12 @@ DEFAULT_MODEL = "claude-opus-5-5"
 COUNTED = {"check", "x"}
 SYMBOL = {"check": "✓", "x": "X", "circle": "○", "cancelled": "지움"}
 HERE = os.path.dirname(os.path.abspath(__file__))
+KST = zoneinfo.ZoneInfo("Asia/Seoul")
+
+
+def today_kst():
+    """한국 날짜 (Streamlit 서버는 UTC라서 그냥 today()를 쓰면 오전 9시 전에는 하루 전으로 나온다)."""
+    return datetime.datetime.now(KST).date()
 
 
 def secret(name, default=None):
@@ -277,14 +284,16 @@ def fit_font(draw, text, kind, size, max_w, min_size=22):
     return font(kind, size)
 
 
-def draw_result(title, counts, questions, n_photo, n_online, n_unsure):
+def draw_result(title, counts, questions, n_photo, n_online, n_unsure, class_name="", date_str=""):
     s = lambda v: int(round(v * K))
     n_total = n_photo + n_online
     n = len(questions)
     cols = 6 if n > 160 else 4 if n > 12 else max(1, min(4, n))
     grid_rows = -(-n // cols) if n else 0
     W, P, cell_h = 1080, 44, 40
-    y_grid = 250
+    top = " · ".join(x for x in [class_name, date_str] if x)  # 예: 만점반 · 261222
+    dy = 72 if top else 0
+    y_grid = 250 + dy
     mx = max(counts.values(), default=1)
     H = y_grid + 56 + grid_rows * (cell_h + 6) + 90
 
@@ -293,11 +302,16 @@ def draw_result(title, counts, questions, n_photo, n_online, n_unsure):
     ink, muted = "#16202e", "#5d6a7c"
 
     d.text((s(P), s(46)), BRAND, font=font("brand", 21), fill=ink, anchor="lm")
-    d.text((s(W / 2), s(118)), title, font=fit_font(d, title, "bold", 46, W - 2 * P), fill=ink, anchor="mm")
+    if top:  # 반 이름 + 날짜를 제목 위에 크게
+        f_top = fit_font(d, top, "bold", 40, W - 2 * P - 60)
+        tw = d.textlength(top, font=f_top) / K
+        d.rounded_rectangle([s(W / 2 - tw / 2 - 30), s(84), s(W / 2 + tw / 2 + 30), s(148)], radius=s(32), fill="#0e3d7e")
+        d.text((s(W / 2), s(116)), top, font=f_top, fill="#ffffff", anchor="mm")
+    d.text((s(W / 2), s(118 + dy)), title, font=fit_font(d, title, "bold", 46, W - 2 * P), fill=ink, anchor="mm")
     who = f"응답 {n_total}명 (답지 {n_photo}장 + 온라인 {n_online}명)" if n_online else f"답지 {n_photo}장"
     sub = f"{who} · 체크된 문제 {len(counts)}개 · 체크 총 {sum(counts.values())}개"
-    d.text((s(W / 2), s(174)), sub, font=font("regular", 24), fill=muted, anchor="mm")
-    d.line([(s(P), s(212)), (s(W - P), s(212))], fill="#d9dfe8", width=max(1, s(1)))
+    d.text((s(W / 2), s(174 + dy)), sub, font=font("regular", 24), fill=muted, anchor="mm")
+    d.line([(s(P), s(212 + dy)), (s(W - P), s(212 + dy))], fill="#d9dfe8", width=max(1, s(1)))
 
     d.text((s(P), s(y_grid + 14)), "문제별 체크 인원 (문제 순서)", font=font("bold", 28), fill=ink, anchor="lm")
     gap = 10
@@ -319,7 +333,6 @@ def draw_result(title, counts, questions, n_photo, n_online, n_unsure):
     note = (f"※ 애매해서 확인이 필요한 표시 {n_unsure}개가 집계에 포함되어 있습니다." if n_unsure
             else "※ 색이 진할수록 체크한 학생이 많은 문제입니다.")
     d.text((s(P), s(H - 46)), note, font=font("regular", 19), fill=muted, anchor="lm")
-    d.text((s(W - P), s(H - 46)), datetime.date.today().strftime("%Y.%m.%d"), font=font("regular", 19), fill=muted, anchor="rm")
     buf = io.BytesIO()
     im.save(buf, "PNG", optimize=True)
     return buf.getvalue()
@@ -355,8 +368,13 @@ except Exception:
     WORKERS = 8
 readings = st.session_state.setdefault("readings", {})  # key -> {'ok': dict} | {'err': str}
 
-st.subheader("1. 반 이름")
-class_name = st.text_input("반 이름", placeholder="예: 만점반 A", label_visibility="collapsed")
+st.subheader("1. 반 이름 · 날짜")
+c_class, c_date = st.columns([3, 2])
+with c_class:
+    class_name = st.text_input("반 이름 (이미지 맨 위에 들어갑니다)", placeholder="예: 만점반, 실전반")
+with c_date:
+    sheet_date = st.date_input("날짜", value=today_kst())
+date_str = sheet_date.strftime("%y%m%d")  # 261222
 unit_title = st.text_input("단원/제목 (비워두면 답지에 인쇄된 단원명을 씁니다)", placeholder="예: VI. Geometry")
 
 st.subheader("2. 답지 사진")
@@ -452,10 +470,12 @@ questions = sorted(all_q | set(counts), key=q_key)
 if sheet_sets or online:
     st.subheader("4. 집계 결과")
     base = unit_title.strip() or (max(set(titles), key=titles.count) if titles else "")
-    title = " · ".join(x for x in [class_name.strip(), f"{base} 질문·오답 체크 집계".strip()] if x)
-    png = draw_result(title, counts, questions, len(sheet_sets), len(online), n_unsure)
+    title = f"{base} 질문·오답 체크 집계".strip()
+    if not class_name.strip():
+        st.warning("반 이름이 비어 있습니다. 맨 위 '1. 반 이름'에 적으면 이미지 상단에 들어갑니다.")
+    png = draw_result(title, counts, questions, len(sheet_sets), len(online), n_unsure, class_name.strip(), date_str)
     st.image(png, width="stretch")
-    fname = re.sub(r'[\\/:*?"<>|]', " ", title).strip() or "체크 집계"
+    fname = re.sub(r'[\\/:*?"<>|]', " ", " ".join(x for x in [class_name.strip(), date_str, title] if x)).strip() or "체크 집계"
     st.download_button("이미지 저장", png, file_name=f"{fname}.png", mime="image/png", type="primary", width="stretch")
     if n_unsure:
         st.warning(f"애매한 표시 {n_unsure}개가 집계에 포함되어 있습니다. 아래 '답지별 확인'에서 확인해주세요.")
