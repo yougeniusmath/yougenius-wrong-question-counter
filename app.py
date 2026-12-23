@@ -129,6 +129,8 @@ Image 1 is the whole photo. Images 2 and 3 are two overlapping zoomed halves of 
 
 The sheet is a printed table. Each row pairs a shaded cell holding a question number (like "6-28" or "12") with a cell to its right holding the printed answer. Several such pairs sit side by side as columns. Handwritten marks sit next to the question number or next to the answer of the same row.
 
+A printed number counts as a question ONLY when it sits in a shaded number cell AND the cell to its right holds a printed answer (a letter, a number, a fraction, "7 or 8", ...). These are NOT questions, and a mark near them must not be reported: section headings and sub-headings (for example "4. Quadratic", "4.1. Quadratic graph", "2. Percent", "3. Unit conversion"), the sheet name (for example "만점반 답지 2"), and empty cells. Never shorten or invent a number: a mark next to the heading "4. Quadratic" is not a mark on question "4".
+
 Go through every column row by row. For each printed question number decide whether its row has a handwritten mark, and classify the mark:
 - "check": a tick (a V shape, a small L-shaped or U-shaped tick), a star, or a similar "look at this" mark
 - "x": a cross (X)
@@ -136,7 +138,7 @@ Go through every column row by row. For each printed question number decide whet
 - "cancelled": a mark that was scribbled over or blacked out
 Ignore printed text, stray dots, specks, shadows and names written in the margin. A mark on the line between two rows belongs to the row its centre is in; if you cannot tell, pick the more likely row and set "sure" to false. Also set "sure" to false for any faint, tiny or ambiguous mark.
 
-You must answer by calling the report_marks tool exactly once (do not answer in plain text). "questions" lists every printed question number in order. "marks" lists only the rows that have a handwritten mark. "title" is the section heading printed on the sheet (empty if none)."""
+You must answer by calling the report_marks tool exactly once (do not answer in plain text). "questions" lists every printed question number in order, each with the printed answer from the cell to its right, copied as printed. "marks" lists only the rows that have a handwritten mark. "title" is the section heading printed on the sheet (empty if none)."""
 
 TOOL = {
     "name": "report_marks",
@@ -145,7 +147,14 @@ TOOL = {
         "type": "object",
         "properties": {
             "title": {"type": "string"},
-            "questions": {"type": "array", "items": {"type": "string"}},
+            "questions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"q": {"type": "string"}, "answer": {"type": "string"}},
+                    "required": ["q", "answer"],
+                },
+            },
             "marks": {
                 "type": "array",
                 "items": {
@@ -195,26 +204,30 @@ def read_sheet(data, rot, api_key, model):
 
 
 def normalize(raw):
+    # 답이 인쇄된 문제 번호만 문제로 인정한다 (단원 제목 "4. Quadratic" 같은 것은 답이 없으므로 빠진다)
     questions = []
-    for q in raw.get("questions") or []:
-        q = clean_q(q)
-        if q and q not in questions:
+    for item in raw.get("questions") or []:
+        if not isinstance(item, dict):
+            continue
+        q = clean_q(item.get("q"))
+        if q and str(item.get("answer") or "").strip() and q not in questions:
             questions.append(q)
+    # 거의 모든 번호가 "2-8", "4.1-3" 꼴인 답지에서 "4"처럼 혼자 다른 꼴인 번호는 제목을 잘못 읽은 것
+    dashed = [q for q in questions if "-" in q]
+    if len(questions) >= 10 and len(dashed) >= 0.9 * len(questions):
+        questions = dashed
     marks = {}
     for m in raw.get("marks") or []:
         if not isinstance(m, dict):
             continue
         q = clean_q(m.get("q"))
         t = m.get("type")
-        if not q or t not in SYMBOL:
+        if not q or t not in SYMBOL or q not in questions:  # 답지에 없는 번호의 표시는 버린다
             continue
         mark = {"q": q, "type": t, "sure": m.get("sure") is not False}
         prev = marks.get(q)
         if prev is None or (prev["type"] not in COUNTED and t in COUNTED):
             marks[q] = mark
-    for q in marks:
-        if q not in questions:
-            questions.append(q)
     questions.sort(key=q_key)
     return {
         "title": str(raw.get("title") or "").strip()[:60],
@@ -458,6 +471,10 @@ for k, name, data in photos:
         n_unsure += sum(1 for q in unsure if q in chosen)
     sheet_sets.append(chosen)
     review.append((k, name, data, r, None))
+not_on_sheet = set()
+if all_q:  # 답지를 읽었으면, 온라인 번호도 답지에 있는 문제만 센다
+    not_on_sheet = {q for qs in online for q in qs} - all_q
+    online = [qs & all_q for qs in online]
 for qs in online:
     all_q.update(qs)
 
@@ -477,6 +494,8 @@ if sheet_sets or online:
     st.image(png, width="stretch")
     fname = re.sub(r'[\\/:*?"<>|]', " ", " ".join(x for x in [class_name.strip(), date_str, title] if x)).strip() or "체크 집계"
     st.download_button("이미지 저장", png, file_name=f"{fname}.png", mime="image/png", type="primary", width="stretch")
+    if not_on_sheet:
+        st.warning("온라인 번호 중 답지에 없어서 집계에서 뺀 번호: " + ", ".join(sorted(not_on_sheet, key=q_key)))
     if n_unsure:
         st.warning(f"애매한 표시 {n_unsure}개가 집계에 포함되어 있습니다. 아래 '답지별 확인'에서 확인해주세요.")
     in_order = sorted(counts.items(), key=lambda kv: q_key(kv[0]))
