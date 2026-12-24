@@ -75,23 +75,37 @@ def detect_unit(questions):
 
 
 def parse_online(text, unit):
-    """한 줄 = 학생 한 명. '민수: 3, 16, 28' 또는 '6-3 6-16' 모두 허용."""
+    """학생 한 명 = 한 줄. 빈 줄이 하나라도 있으면 빈 줄로 나뉜 묶음이 학생 한 명.
+    '민수: 3, 16, 28', '6-3 6-16', '4.1-3, 4.5-18' 모두 허용."""
+    text = text.replace("\r", "")
+    if re.search(r"\n[ \t]*\n", text.strip()):
+        blocks = [b.split("\n") for b in re.split(r"\n[ \t]*\n", text)]
+    else:
+        blocks = [[line] for line in text.split("\n")]
     students = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if ":" in line:
-            line = line.split(":", 1)[1]
+    for lines in blocks:
         qs = set()
-        for tok in re.findall(r"\d+(?:\s*-\s*\d+)?", line):
-            tok = re.sub(r"\s+", "", tok)
-            if "-" not in tok and unit:
-                tok = f"{unit}-{tok}"
-            qs.add(tok)
+        for line in lines:
+            if ":" in line:
+                line = line.split(":", 1)[1]
+            # 4.1-3 처럼 점이 들어간 번호도 한 덩어리로 읽는다
+            for tok in re.findall(r"\d+(?:\.\d+)*(?:\s*-\s*\d+)?", line):
+                tok = re.sub(r"\s+", "", tok)
+                if "-" not in tok and unit:
+                    tok = f"{unit}-{tok}"
+                qs.add(tok)
         if qs:
             students.append(qs)
     return students
+
+
+def match_to_sheet(tok, sheet_qs):
+    """온라인 번호를 답지에 인쇄된 번호로 바꾼다. 예: 답지가 1.4-1 꼴일 때 '4-1' -> '1.4-1'.
+    답지 번호 중 그 번호로 끝나는 것이 딱 하나일 때만 바꾸고, 여러 개면(애매하면) 바꾸지 않는다."""
+    if tok in sheet_qs:
+        return tok
+    cands = [q for q in sheet_qs if q.endswith("." + tok) or q.endswith("-" + tok)]
+    return cands[0] if len(cands) == 1 else None
 
 
 # ----------------------------------------------------------------------------
@@ -413,7 +427,8 @@ if files:
 
 st.subheader("3. 온라인 학생 번호 (선택)")
 online_text = st.text_area(
-    "한 줄에 학생 한 명씩, 틀린 문제 번호를 쉼표나 띄어쓰기로 적어주세요.",
+    "한 줄에 학생 한 명씩, 틀린 문제 번호를 쉼표나 띄어쓰기로 적어주세요. "
+    "한 학생의 번호가 여러 줄이면 학생 사이에 빈 줄을 넣어주세요.",
     placeholder="3, 16, 28\n지민: 5 16 31 44\n6-3, 6-59",
     height=130,
 )
@@ -472,9 +487,17 @@ for k, name, data in photos:
     sheet_sets.append(chosen)
     review.append((k, name, data, r, None))
 not_on_sheet = set()
-if all_q:  # 답지를 읽었으면, 온라인 번호도 답지에 있는 문제만 센다
+renamed = {}  # 온라인 번호 -> 답지 번호
+if all_q:  # 현장 답지의 번호 꼴에 맞춰 온라인 번호의 단원을 알아낸다
+    for tok in {q for qs in online for q in qs} - all_q:
+        hit = match_to_sheet(tok, all_q)
+        if hit:
+            renamed[tok] = hit
+    online = [{renamed.get(q, q) for q in qs} for qs in online]
+    # 그래도 답지에 없는 번호: 기본은 그대로 세고, 원하면 뺄 수 있다
     not_on_sheet = {q for qs in online for q in qs} - all_q
-    online = [qs & all_q for qs in online]
+    if not_on_sheet and st.session_state.get("drop_off_sheet"):
+        online = [qs & all_q for qs in online]
 for qs in online:
     all_q.update(qs)
 
@@ -494,8 +517,13 @@ if sheet_sets or online:
     st.image(png, width="stretch")
     fname = re.sub(r'[\\/:*?"<>|]', " ", " ".join(x for x in [class_name.strip(), date_str, title] if x)).strip() or "체크 집계"
     st.download_button("이미지 저장", png, file_name=f"{fname}.png", mime="image/png", type="primary", width="stretch")
+    if renamed:
+        with st.expander(f"온라인 번호 {len(renamed)}개를 답지 번호에 맞춰 읽었습니다"):
+            st.write(", ".join(f"{a} → {b}" for a, b in sorted(renamed.items(), key=lambda kv: q_key(kv[1]))))
     if not_on_sheet:
-        st.warning("온라인 번호 중 답지에 없어서 집계에서 뺀 번호: " + ", ".join(sorted(not_on_sheet, key=q_key)))
+        dropped = st.checkbox("읽은 답지에 없는 온라인 번호는 집계에서 빼기", key="drop_off_sheet")
+        st.info(("집계에서 뺀 온라인 번호: " if dropped else "읽은 답지에는 없지만 집계에 포함한 온라인 번호 (오타인지 확인해 주세요): ")
+                + ", ".join(sorted(not_on_sheet, key=q_key)))
     if n_unsure:
         st.warning(f"애매한 표시 {n_unsure}개가 집계에 포함되어 있습니다. 아래 '답지별 확인'에서 확인해주세요.")
     in_order = sorted(counts.items(), key=lambda kv: q_key(kv[0]))
